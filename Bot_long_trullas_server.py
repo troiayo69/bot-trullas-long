@@ -23,6 +23,7 @@ Uso:
     python Bot_long_trullas_server.py                  # escaneo normal
     python Bot_long_trullas_server.py --sin-telegram   # prueba: imprime en vez de enviar
     python Bot_long_trullas_server.py --solo intc aapl --sin-telegram
+    python Bot_long_trullas_server.py --escuchar       # espera /analisis por Telegram y lanza el escaneo
 """
 import argparse
 import html
@@ -689,6 +690,62 @@ def ejecutar_escaneo(p, solo=None, log=log_consola):
 
 
 # ===========================
+# COMANDOS DE TELEGRAM (/analisis)
+# ===========================
+def leer_comandos_telegram(offset=None, timeout=25):
+    url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
+    params = {"timeout": timeout, "allowed_updates": json.dumps(["message"])}
+    if offset is not None:
+        params["offset"] = offset
+    resp = requests.get(url, params=params, timeout=timeout + 10)
+    data = resp.json()
+    if not data.get("ok"):
+        raise RuntimeError(data.get("description", "respuesta de Telegram no válida"))
+    return data.get("result", [])
+
+
+def atender_analisis(p):
+    enviar_telegram("🔎 <b>Análisis iniciado</b>. Te envío el informe al terminar.")
+    try:
+        ejecutar_escaneo(p)
+    except Exception as e:
+        logger.exception("Error en el análisis pedido por Telegram")
+        enviar_telegram(f"❌ <b>Error en el análisis</b>\n{esc(e)}")
+
+
+def escuchar_comandos(p):
+    """Modo escucha: espera comandos por Telegram. /analisis lanza un escaneo y envía el informe."""
+    if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        raise RuntimeError("Faltan bot_token o chat_id para escuchar Telegram.")
+    p = dict(p, enviar_individuales=True, enviar_resumen=True)
+
+    # Descarta los comandos que llegaron mientras el programa estaba parado.
+    offset = None
+    pendientes = leer_comandos_telegram(offset=-1, timeout=0)
+    if pendientes:
+        offset = pendientes[-1]["update_id"] + 1
+
+    log_consola("👂 Escuchando Telegram. Envía /analisis para lanzar un escaneo. (Ctrl+C para parar)")
+    while True:
+        try:
+            updates = leer_comandos_telegram(offset=offset)
+        except Exception as e:
+            log_consola(f"⚠️ Error leyendo Telegram: {e}")
+            time.sleep(10)
+            continue
+        for u in updates:
+            offset = u["update_id"] + 1
+            msg = u.get("message") or {}
+            chat_id = str((msg.get("chat") or {}).get("id", ""))
+            if chat_id != str(TELEGRAM_CHAT_ID):
+                continue  # solo atiende al chat configurado
+            texto = (msg.get("text") or "").strip().lower()
+            if texto.split("@")[0] == "/analisis":
+                log_consola("📥 Recibido /analisis por Telegram.")
+                atender_analisis(p)
+
+
+# ===========================
 # MAIN
 # ===========================
 def main():
@@ -700,6 +757,7 @@ def main():
     ap = argparse.ArgumentParser(description="Escáner de entradas LONG — modelo EMA 70")
     ap.add_argument("--sin-telegram", action="store_true", help="Prueba: imprime los avisos en vez de enviarlos")
     ap.add_argument("--solo", nargs="+", metavar="TICKER", help="Escanear solo estos tickers (en vez de assets_trullas.txt)")
+    ap.add_argument("--escuchar", action="store_true", help="Esperar /analisis por Telegram y lanzar el escaneo al recibirlo")
     args = ap.parse_args()
     if args.sin_telegram:
         ENVIAR_TELEGRAM = False
@@ -707,6 +765,9 @@ def main():
     try:
         cargar_config_telegram()
         p = cargar_settings()
+        if args.escuchar:
+            escuchar_comandos(p)
+            return
         log_consola("Iniciando bot en modo servidor (headless)...")
         ejecutar_escaneo(p, solo=args.solo)
     except Exception as e:
