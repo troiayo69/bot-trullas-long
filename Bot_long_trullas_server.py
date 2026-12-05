@@ -690,7 +690,84 @@ def ejecutar_escaneo(p, solo=None, log=log_consola):
 
 
 # ===========================
-# COMANDOS DE TELEGRAM (/analisis)
+# SEÑALES DE UN DÍA CONCRETO (/senales)
+# ===========================
+def parsear_dia(texto):
+    t = (texto or "").strip().lower()
+    if t == "hoy":
+        return date.today()
+    if t == "ayer":
+        return date.today() - timedelta(days=1)
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%d/%m/%y"):
+        try:
+            return datetime.strptime(t, fmt).date()
+        except ValueError:
+            continue
+    raise ValueError(f"Fecha no válida: {texto!r}")
+
+
+def senales_de_dia(p, dia, log=log_consola):
+    """Señales de entrada LONG cuya vela de confirmación es `dia` (usa los mismos filtros, sin el de resultados)."""
+    activos = cargar_activos()
+    indice = normalizar_ticker(p["indice_mercado"])
+    lista = list(activos) + ([indice] if p["filtro_mercado"] and indice not in activos else [])
+    datos = descargar_lote(lista, periodo=p["periodo_datos"], log=log)
+    mercado = serie_mercado(datos.get(indice)) if p["filtro_mercado"] else None
+
+    senales = []
+    for ticker in activos:
+        try:
+            df = datos.get(ticker)
+            if df is None or len(df) < MIN_VELAS:
+                continue
+            dfi = calcular_indicadores(df, p)
+            fechas = [pd.Timestamp(x).date() for x in dfi.index]
+            if dia not in fechas:
+                continue  # sin cotización ese día (festivo o fuera del histórico)
+            i = fechas.index(dia)
+            if i < 2:
+                continue
+            # Se analiza solo hasta ese día: así la "última vela cerrada" es exactamente esa.
+            r = analizar_ticker(ticker, dfi.iloc[: i + 1], p, mercado)
+            if r is None or r["vela"] != dia.isoformat() or not r["filtros_ok"]:
+                continue
+            if r["score"] < int(p["score_min"]):
+                continue
+            senales.append(r)
+        except Exception as e:
+            log(f"⚠️ {ticker}: error inesperado: {e}")
+    senales.sort(key=lambda s: -s["score"])
+    return senales
+
+
+def atender_senales_dia(p, arg):
+    try:
+        dia = parsear_dia(arg)
+    except ValueError:
+        enviar_telegram("Uso: <code>/senales AAAA-MM-DD</code> (también vale <code>DD/MM/AAAA</code>, <code>hoy</code> o <code>ayer</code>).")
+        return
+    if dia > date.today():
+        enviar_telegram("Esa fecha es futura: todavía no hay señales.")
+        return
+    enviar_telegram(f"🔎 Buscando señales del <b>{dia:%d/%m/%Y}</b>...")
+    try:
+        senales = senales_de_dia(p, dia)
+    except Exception as e:
+        logger.exception("Error buscando señales de un día")
+        enviar_telegram(f"❌ <b>Error buscando señales</b>\n{esc(e)}")
+        return
+    cab = [f"📋 <b>[SEÑALES DEL {dia:%d/%m/%Y}]</b>", "", f"🧭 {esc(nombre_modelo(p))}",
+           "ℹ️ Filtro de resultados no aplicado (usa datos actuales)."]
+    if not senales:
+        enviar_telegram("\n".join(cab + ["", "No hay señales de entrada LONG ese día."]))
+        return
+    enviar_telegram("\n".join(cab + ["", f"Se han detectado <b>{len(senales)}</b> señal(es), de mejor a peor:"]))
+    for r in senales:
+        enviar_telegram(mensaje_senal(r, p))
+
+
+# ===========================
+# COMANDOS DE TELEGRAM (/analisis, /senales)
 # ===========================
 def leer_comandos_telegram(offset=None, timeout=25):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates"
@@ -725,7 +802,7 @@ def escuchar_comandos(p):
     if pendientes:
         offset = pendientes[-1]["update_id"] + 1
 
-    log_consola("👂 Escuchando Telegram. Envía /analisis para lanzar un escaneo. (Ctrl+C para parar)")
+    log_consola("👂 Escuchando Telegram. /analisis = escaneo ahora · /senales AAAA-MM-DD = señales de ese día. (Ctrl+C para parar)")
     while True:
         try:
             updates = leer_comandos_telegram(offset=offset)
@@ -739,10 +816,17 @@ def escuchar_comandos(p):
             chat_id = str((msg.get("chat") or {}).get("id", ""))
             if chat_id != str(TELEGRAM_CHAT_ID):
                 continue  # solo atiende al chat configurado
-            texto = (msg.get("text") or "").strip().lower()
-            if texto.split("@")[0] == "/analisis":
+            partes = (msg.get("text") or "").strip().lower().split(maxsplit=1)
+            if not partes:
+                continue
+            comando = partes[0].split("@")[0]
+            argumento = partes[1] if len(partes) > 1 else ""
+            if comando == "/analisis":
                 log_consola("📥 Recibido /analisis por Telegram.")
                 atender_analisis(p)
+            elif comando == "/senales":
+                log_consola(f"📥 Recibido /senales {argumento} por Telegram.")
+                atender_senales_dia(p, argumento)
 
 
 # ===========================
