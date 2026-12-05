@@ -781,6 +781,28 @@ def leer_comandos_telegram(offset=None, timeout=25):
     return data.get("result", [])
 
 
+def configurar_menu_telegram():
+    """Deja el menú del bot solo con /analisis y /senales (sustituye el menú anterior)."""
+    base = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/"
+    chat = {"type": "chat", "chat_id": int(TELEGRAM_CHAT_ID)}
+    comandos = [
+        {"command": "analisis", "description": "Escanear ahora y enviar el informe"},
+        {"command": "senales", "description": "Señales de un día: /senales AAAA-MM-DD"},
+    ]
+    # Quita el menú específico de este chat (si existía) y pone el nuestro en ambos ámbitos.
+    peticiones = [
+        ("deleteMyCommands", {"scope": chat}),
+        ("setMyCommands", {"commands": comandos}),
+        ("setMyCommands", {"commands": comandos, "scope": chat}),
+        ("setChatMenuButton", {"chat_id": int(TELEGRAM_CHAT_ID), "menu_button": {"type": "commands"}}),
+    ]
+    for metodo, cuerpo in peticiones:
+        data = requests.post(base + metodo, json=cuerpo, timeout=15).json()
+        if not data.get("ok"):
+            raise RuntimeError(f"{metodo}: {data.get('description', 'sin descripción')}")
+    log_consola("✅ Menú de Telegram actualizado: /analisis y /senales.")
+
+
 def atender_analisis(p):
     enviar_telegram("🔎 <b>Análisis iniciado</b>. Te envío el informe al terminar.")
     try:
@@ -801,6 +823,11 @@ def escuchar_comandos(p):
     pendientes = leer_comandos_telegram(offset=-1, timeout=0)
     if pendientes:
         offset = pendientes[-1]["update_id"] + 1
+
+    try:
+        configurar_menu_telegram()
+    except Exception as e:
+        log_consola(f"⚠️ No se pudo actualizar el menú de Telegram: {e}")
 
     log_consola("👂 Escuchando Telegram. /analisis = escaneo ahora · /senales AAAA-MM-DD = señales de ese día. (Ctrl+C para parar)")
     while True:
@@ -824,7 +851,7 @@ def escuchar_comandos(p):
             if comando == "/analisis":
                 log_consola("📥 Recibido /analisis por Telegram.")
                 atender_analisis(p)
-            elif comando == "/senales":
+            elif comando in ("/senales", "/señales"):
                 log_consola(f"📥 Recibido /senales {argumento} por Telegram.")
                 atender_senales_dia(p, argumento)
 
@@ -843,6 +870,7 @@ def main():
     ap.add_argument("--solo", nargs="+", metavar="TICKER", help="Escanear solo estos tickers (en vez de assets_trullas.txt)")
     ap.add_argument("--escuchar", action="store_true", help="Esperar /analisis por Telegram y lanzar el escaneo al recibirlo")
     ap.add_argument("--dia", metavar="AAAA-MM-DD", help="Enviar a Telegram las señales de ese día y terminar")
+    ap.add_argument("--configurar-menu", action="store_true", help="Dejar en Telegram solo los comandos /analisis y /senales y salir")
     args = ap.parse_args()
     if args.sin_telegram:
         ENVIAR_TELEGRAM = False
@@ -850,6 +878,9 @@ def main():
     try:
         cargar_config_telegram()
         p = cargar_settings()
+        if args.configurar_menu:
+            configurar_menu_telegram()
+            return
         if args.escuchar:
             escuchar_comandos(p)
             return
