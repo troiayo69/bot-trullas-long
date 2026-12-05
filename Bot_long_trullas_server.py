@@ -842,6 +842,7 @@ def main():
     ap.add_argument("--sin-telegram", action="store_true", help="Prueba: imprime los avisos en vez de enviarlos")
     ap.add_argument("--solo", nargs="+", metavar="TICKER", help="Escanear solo estos tickers (en vez de assets_trullas.txt)")
     ap.add_argument("--escuchar", action="store_true", help="Esperar /analisis por Telegram y lanzar el escaneo al recibirlo")
+    ap.add_argument("--dia", metavar="AAAA-MM-DD", help="Enviar a Telegram las señales de ese día y terminar")
     args = ap.parse_args()
     if args.sin_telegram:
         ENVIAR_TELEGRAM = False
@@ -851,6 +852,9 @@ def main():
         p = cargar_settings()
         if args.escuchar:
             escuchar_comandos(p)
+            return
+        if args.dia:
+            atender_senales_dia(p, args.dia)
             return
         log_consola("Iniciando bot en modo servidor (headless)...")
         ejecutar_escaneo(p, solo=args.solo)

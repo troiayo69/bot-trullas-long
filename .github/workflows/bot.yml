@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '30 20 * * 1-5'
   workflow_dispatch:
+    inputs:
+      dia:
+        description: 'Fecha AAAA-MM-DD: envía las señales de ese día en vez del escaneo normal'
+        required: false
+        default: ''
 
 jobs:
   run-bot:
@@ -23,4 +28,5 @@ jobs:
         env:
           bot_token: ${{ secrets.bot_token }}
           chat_id: ${{ secrets.chat_id }}
-        run: python Bot_long_trullas_server.py
+          DIA: ${{ inputs.dia }}
+        run: python Bot_long_trullas_server.py ${DIA:+--dia "$DIA"}
